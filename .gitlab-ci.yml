@@ -242,19 +242,34 @@ build-image:
         --push \
         .
     # O digest é a identidade imutável de verdade: a tag SHA ainda é um nome
-    # que alguém pode sobrescrever, o digest não. Exportado como dotenv pro
-    # job de deploy da próxima etapa consumir sem adivinhar nada.
+    # que alguém pode sobrescrever, o digest não.
+    #
+    # O `artifacts:reports:dotenv` que publicava isto foi removido: derrubava
+    # o job com 400 (Invalid Format) no upload e não havia job de deploy
+    # consumindo. Ao reintroduzir junto com o deploy, lembrar que o parser de
+    # dotenv do GitLab rejeita valor com newline, linha em branco, comentário
+    # e aspas — e que há bug de runner em que
+    # RUNNER_GENERATE_ARTIFACTS_METADATA=true faz todo upload de dotenv
+    # retornar 400 (gitlab-org/gitlab-runner#29151).
     - |
+      set -eu
       IMAGE_DIGEST=$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" --format '{{.Manifest.Digest}}')
-      {
-        echo "IMAGE_REF=$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
-        echo "IMAGE_DIGEST=$IMAGE_DIGEST"
-        echo "IMAGE_PINNED=$CI_REGISTRY_IMAGE@$IMAGE_DIGEST"
-      } > build.env
-      cat build.env
-  artifacts:
-    reports:
-      dotenv: build.env
+
+      # Valida antes de usar: digest vazio, com espaço ou com quebra de linha
+      # envenena silenciosamente tudo que vier depois.
+      case "$IMAGE_DIGEST" in
+        sha256:*) ;;
+        *) echo "ABORTA: digest inesperado: [$IMAGE_DIGEST]" >&2; exit 1 ;;
+      esac
+      if [ "$(printf '%s' "$IMAGE_DIGEST" | wc -l)" -ne 0 ]; then
+        echo "ABORTA: digest contém quebra de linha:" >&2
+        printf '%s' "$IMAGE_DIGEST" | sed -n l >&2
+        exit 1
+      fi
+
+      echo "IMAGE_REF    = $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+      echo "IMAGE_DIGEST = $IMAGE_DIGEST"
+      echo "IMAGE_PINNED = $CI_REGISTRY_IMAGE@$IMAGE_DIGEST"
 
 # -----------------------------------------------------------------------------
 # Stage: release — promoção do artefato para a versão da tag.
