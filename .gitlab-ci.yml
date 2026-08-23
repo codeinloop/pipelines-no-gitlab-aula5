@@ -211,6 +211,33 @@ build:
         --docker "host=${DOCKER_HOST},ca=${DOCKER_CERT_PATH}/ca.pem,cert=${DOCKER_CERT_PATH}/cert.pem,key=${DOCKER_CERT_PATH}/key.pem"
     - docker buildx create --name ci --driver docker-container --use ci-endpoint
     - docker buildx inspect --bootstrap
+    # Extrai o digest de uma referência de imagem.
+    #
+    # POR QUE ISTO É UMA FUNÇÃO E NÃO UMA LINHA:
+    # `docker buildx imagetools inspect NAME --format '{{.Manifest.Digest}}'`
+    # devolvia o bloco padrão de 3 linhas (Name:/MediaType:/Digest:) em vez do
+    # digest. A doc é explícita: a sintaxe é `inspect [OPTIONS] NAME` — com a
+    # flag DEPOIS do NAME ela é ignorada e vale o template padrão, que é
+    # justamente `{{.Manifest}}`. Esse valor multilinha foi a causa real do
+    # 400 (Invalid Format) no upload do dotenv e, depois, do ABORTA no
+    # build-image da main.
+    #
+    # Aqui usamos a forma documentada (flag ANTES do NAME) e, se ainda assim
+    # não vier um digest limpo, extraímos a linha `Digest:` do bloco padrão.
+    # Uma das duas funciona em qualquer versão do buildx.
+    - |
+      inspect_digest() {
+        _d=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1" 2>/dev/null || true)
+        if [ "$(printf '%s' "$_d" | wc -l)" -ne 0 ]; then _d=""; fi
+        case "$_d" in
+          sha256:*) ;;
+          *) _d=$(docker buildx imagetools inspect "$1" | awk '/^Digest:/ { print $2; exit }') ;;
+        esac
+        case "$_d" in
+          sha256:*) printf '%s\n' "$_d" ;;
+          *) echo "ABORTA: nao consegui extrair o digest de [$1]; obtive: [$_d]" >&2; return 1 ;;
+        esac
+      }
 
 # Constrói e publica a imagem do app no GitLab Container Registry.
 build-image:
@@ -253,19 +280,8 @@ build-image:
     # retornar 400 (gitlab-org/gitlab-runner#29151).
     - |
       set -eu
-      IMAGE_DIGEST=$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" --format '{{.Manifest.Digest}}')
-
-      # Valida antes de usar: digest vazio, com espaço ou com quebra de linha
-      # envenena silenciosamente tudo que vier depois.
-      case "$IMAGE_DIGEST" in
-        sha256:*) ;;
-        *) echo "ABORTA: digest inesperado: [$IMAGE_DIGEST]" >&2; exit 1 ;;
-      esac
-      if [ "$(printf '%s' "$IMAGE_DIGEST" | wc -l)" -ne 0 ]; then
-        echo "ABORTA: digest contém quebra de linha:" >&2
-        printf '%s' "$IMAGE_DIGEST" | sed -n l >&2
-        exit 1
-      fi
+      # inspect_digest valida o formato e mata o job se não conseguir extrair.
+      IMAGE_DIGEST=$(inspect_digest "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA")
 
       echo "IMAGE_REF    = $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
       echo "IMAGE_DIGEST = $IMAGE_DIGEST"
@@ -317,7 +333,7 @@ release-image:
       # falha e o release morre aqui. É o comportamento correto: só se libera
       # o que foi construído.
       SOURCE_REF="$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
-      SOURCE_DIGEST=$(docker buildx imagetools inspect "$SOURCE_REF" --format '{{.Manifest.Digest}}')
+      SOURCE_DIGEST=$(inspect_digest "$SOURCE_REF")
       echo "artefato de origem : $SOURCE_REF"
       echo "digest             : $SOURCE_DIGEST"
     - |
@@ -337,7 +353,7 @@ release-image:
       # -- Passo 3: provar que a promoção não desviou --------------------------
       #
       # Barato, e transforma "confio no imagetools" em "verifiquei".
-      RELEASED_DIGEST=$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" --format '{{.Manifest.Digest}}')
+      RELEASED_DIGEST=$(inspect_digest "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG")
       if [ "$SOURCE_DIGEST" != "$RELEASED_DIGEST" ]; then
         echo "ABORTA: $CI_COMMIT_TAG resolveu para $RELEASED_DIGEST," >&2
         echo "        mas o artefato validado é $SOURCE_DIGEST." >&2
