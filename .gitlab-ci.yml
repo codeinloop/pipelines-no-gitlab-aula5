@@ -1,21 +1,25 @@
 # =============================================================================
 # codetools-app — pipeline de CI
 #
-# Etapa 1: qualidade e build. Sem Docker, deploy ou release ainda.
+# Etapa 1: qualidade e build (roda em toda branch e todo MR).
+# Etapa 2: empacotamento da imagem entregável — SÓ na main.
 #
-# Stack: Next.js 16 (Turbopack) + Bun. Nenhum job desta etapa precisa de
-# segredo: o `next build` foi validado rodando sem nenhum arquivo .env.
+# Stack: Next.js 16 (Turbopack) + Bun. Os jobs de qualidade não precisam de
+# segredo nenhum; o job de imagem usa só credenciais que o GitLab injeta
+# sozinho ($CI_REGISTRY_*), sem nada configurado em CI/CD Variables.
 #
 # Fora de escopo (etapas seguintes):
 #   - testes de integração + service postgres (INTEGRATION_DATABASE_URL)
 #   - E2E Playwright (precisa de imagem com browsers)
 #   - coverage + SonarQube (sonar-project.properties já está pronto)
-#   - build de imagem Docker, deploy e release
+#   - imagem do cronjob (o Dockerfile já tem o stage `cronjob`)
+#   - deploy, ambientes e release
 # =============================================================================
 
 stages:
   - test
   - build
+  - package
 
 # Sem isto, cada push numa branch com MR aberto cria DUAS pipelines
 # (uma de branch e uma de MR). Este é o padrão oficial de desduplicação.
@@ -128,3 +132,85 @@ build:
   stage: build
   script:
     - bun run build
+
+# -----------------------------------------------------------------------------
+# Stage: package — imagem entregável. Só na main.
+#
+# Contrato desta etapa:
+#   - a identidade da imagem é o commit SHA, e nada mais;
+#   - `latest` existe só como ponteiro de conveniência, nunca como referência;
+#   - build via BuildKit (buildx), que o Dockerfile já exige na linha 1
+#     (`# syntax=docker/dockerfile:1.7`);
+#   - nada é implantado: o job publica no registry e para por aí.
+# -----------------------------------------------------------------------------
+
+# Base de qualquer job que fale com o Docker daemon.
+#
+# O driver `docker-container` (em vez do driver `docker` default) é o que
+# destrava `--cache-to type=registry`: o driver default não sabe exportar
+# cache de camadas para um registry.
+.docker-buildx:
+  image: docker:28.5.2-cli
+  services:
+    - name: docker:28.5.2-dind
+      alias: docker
+  variables:
+    # dind moderno sobe com TLS: sem estes quatro, o CLI tenta 2375 em texto
+    # claro e o job trava até o timeout.
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: "/certs/client"
+    BUILDKIT_PROGRESS: plain
+  # Sobrescreve o `bun install` do default: esta imagem não tem Bun.
+  before_script:
+    # $CI_REGISTRY_USER e $CI_REGISTRY_PASSWORD são injetados pelo GitLab por
+    # job (o password é o CI_JOB_TOKEN, de vida curta e escopado ao projeto).
+    # Não há segredo a configurar em CI/CD Variables.
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+    - docker buildx create --name ci --driver docker-container --use
+    - docker buildx inspect --bootstrap
+
+# Constrói e publica a imagem do app no GitLab Container Registry.
+build-image:
+  extends: .docker-buildx
+  stage: package
+  # `build` só começa depois do stage test inteiro, então depender dele já
+  # garante, transitivamente, que lint + typecheck + test passaram.
+  needs:
+    - build
+  # A única condição. Em pipeline de MR o CI_COMMIT_BRANCH nem existe, então
+  # esta regra também exclui MRs sem precisar de cláusula extra.
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  # Publicar tem efeito colateral externo: não deixar um push seguinte matar
+  # o job no meio do push das camadas.
+  interruptible: false
+  script:
+    # --provenance=false: sem isso o buildx anexa attestations e publica um
+    # índice OCI em vez de um manifest único, o que embaralha a leitura do
+    # digest. Aqui a gente quer digest de imagem, direto.
+    - |
+      docker buildx build \
+        --file Dockerfile \
+        --tag "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" \
+        --tag "$CI_REGISTRY_IMAGE:latest" \
+        --cache-from "type=registry,ref=$CI_REGISTRY_IMAGE:buildcache" \
+        --cache-to "type=registry,ref=$CI_REGISTRY_IMAGE:buildcache,mode=max" \
+        --provenance=false \
+        --push \
+        .
+    # O digest é a identidade imutável de verdade: a tag SHA ainda é um nome
+    # que alguém pode sobrescrever, o digest não. Exportado como dotenv pro
+    # job de deploy da próxima etapa consumir sem adivinhar nada.
+    - |
+      IMAGE_DIGEST=$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" --format '{{.Manifest.Digest}}')
+      {
+        echo "IMAGE_REF=$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+        echo "IMAGE_DIGEST=$IMAGE_DIGEST"
+        echo "IMAGE_PINNED=$CI_REGISTRY_IMAGE@$IMAGE_DIGEST"
+      } > build.env
+      cat build.env
+  artifacts:
+    reports:
+      dotenv: build.env
