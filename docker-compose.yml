@@ -1,0 +1,109 @@
+name: codetools
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: codetools-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      APP_DB_USER: ${APP_DB_USER}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    ports:
+      - "${POSTGRES_PORT:-2010}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-app-user.sh:/docker-entrypoint-initdb.d/10-init-app-user.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-codetools} -d ${POSTGRES_DB:-codetools}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - codetools-network
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    image: codetools-app:local
+    container_name: codetools-app
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      NEXT_TELEMETRY_DISABLED: "1"
+      RUN_MIGRATIONS_ON_BOOT: "true"
+      DATABASE_URL: "postgresql://${APP_DB_USER}:${APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}"
+      NEXT_PUBLIC_APP_URL: "${NEXT_PUBLIC_APP_URL:-http://localhost:2020}"
+      AUTH_SECRET: "${AUTH_SECRET:-codetools-compose-local-secret-change-me-000000000000}"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      SENTRY_DSN: "${SENTRY_DSN:-}"
+      SENTRY_ENVIRONMENT: "${SENTRY_ENVIRONMENT:-local}"
+      ENABLE_SENTRY_TEST: "${ENABLE_SENTRY_TEST:-false}"
+      DOMAIN_LOOKUP_TIMEOUT_MS: "${DOMAIN_LOOKUP_TIMEOUT_MS:-6000}"
+      # Public resolvers can be blocked by VM/firewall egress rules. Docker's
+      # embedded resolver forwards queries through the host-configured DNS.
+      DOMAIN_DNS_RESOLVERS: "${DOMAIN_DNS_RESOLVERS:-127.0.0.11}"
+      RATE_LIMIT_BACKEND: "${RATE_LIMIT_BACKEND:-waf}"
+      RATE_LIMIT_RPM: "${RATE_LIMIT_RPM:-60}"
+      RATE_LIMIT_WINDOW_SECONDS: "${RATE_LIMIT_WINDOW_SECONDS:-60}"
+      TRUSTED_PROXY_HOPS: "${TRUSTED_PROXY_HOPS:-1}"
+      DOMAIN_MONITORING_CRON_SECRET: "${DOMAIN_MONITORING_CRON_SECRET:-codetools-compose-cron-secret}"
+      DOMAIN_MONITORING_THRESHOLDS_DAYS: "${DOMAIN_MONITORING_THRESHOLDS_DAYS:-30,15,7,1}"
+      DOMAIN_MONITORING_INTERVAL_HOURS: "${DOMAIN_MONITORING_INTERVAL_HOURS:-24}"
+      DOMAIN_MONITORING_BATCH_LIMIT: "${DOMAIN_MONITORING_BATCH_LIMIT:-100}"
+      EMAIL_OUTBOX_BATCH_LIMIT: "${EMAIL_OUTBOX_BATCH_LIMIT:-50}"
+      EMAIL_OUTBOX_MAX_ATTEMPTS: "${EMAIL_OUTBOX_MAX_ATTEMPTS:-3}"
+      EMAIL_OUTBOX_RETRY_INTERVAL_MS: "${EMAIL_OUTBOX_RETRY_INTERVAL_MS:-900000}"
+      EMAIL_OUTBOX_CLAIM_STALE_MS: "${EMAIL_OUTBOX_CLAIM_STALE_MS:-600000}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_SECURITY: "${SMTP_SECURITY:-starttls}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      SMTP_FROM: "${SMTP_FROM:-}"
+      SMTP_FROM_NAME: "${SMTP_FROM_NAME:-}"
+      SMTP_TIMEOUT_MS: "${SMTP_TIMEOUT_MS:-10000}"
+      SMTP_HELO_DOMAIN: "${SMTP_HELO_DOMAIN:-codetools.local}"
+    ports:
+      - "${APP_PORT:-2020}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/pt >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+    networks:
+      - codetools-network
+
+  cronjob:
+    profiles: ["cron"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: cronjob
+    image: codetools-app-cronjob:local
+    environment:
+      CRON_URL: "http://app:3000/api/domain-tools/monitoring/cron"
+      CRON_SECRET: "${DOMAIN_MONITORING_CRON_SECRET:-codetools-compose-cron-secret}"
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - codetools-network
+
+volumes:
+  postgres_data:
+
+networks:
+  codetools-network:
+    driver: bridge

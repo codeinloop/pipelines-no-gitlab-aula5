@@ -1,0 +1,130 @@
+# =============================================================================
+# codetools-app — pipeline de CI
+#
+# Etapa 1: qualidade e build. Sem Docker, deploy ou release ainda.
+#
+# Stack: Next.js 16 (Turbopack) + Bun. Nenhum job desta etapa precisa de
+# segredo: o `next build` foi validado rodando sem nenhum arquivo .env.
+#
+# Fora de escopo (etapas seguintes):
+#   - testes de integração + service postgres (INTEGRATION_DATABASE_URL)
+#   - E2E Playwright (precisa de imagem com browsers)
+#   - coverage + SonarQube (sonar-project.properties já está pronto)
+#   - build de imagem Docker, deploy e release
+# =============================================================================
+
+stages:
+  - test
+  - build
+
+# Sem isto, cada push numa branch com MR aberto cria DUAS pipelines
+# (uma de branch e uma de MR). Este é o padrão oficial de desduplicação.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+variables:
+  # O cache de instalação do Bun mora em ~/.bun/install/cache, fora do
+  # CI_PROJECT_DIR — e o GitLab só consegue cachear caminhos dentro do work
+  # tree. Redirecionar para cá é o que torna o cache possível.
+  # (o eslint.config.mjs já ignora `.bun-cache/**` por causa disto)
+  BUN_INSTALL_CACHE_DIR: "$CI_PROJECT_DIR/.bun-cache"
+  NEXT_TELEMETRY_DISABLED: "1"
+
+default:
+  # Patch pinado de propósito: a tag flutuante `1` (usada no Dockerfile) faz um
+  # release do Bun conseguir quebrar a pipeline sem nenhuma mudança no repo.
+  # Alpine porque o Dockerfile já compila este projeto em oven/bun:1-alpine.
+  image: oven/bun:1.3.13-alpine
+  # Push novo na mesma branch cancela a pipeline anterior.
+  interruptible: true
+  # --frozen-lockfile: falha se package.json e bun.lock estiverem fora de sync,
+  # em vez de silenciosamente resolver versões diferentes das de desenvolvimento.
+  before_script:
+    - bun install --frozen-lockfile
+
+# -----------------------------------------------------------------------------
+# Cache das dependências
+#
+# Cacheamos o cache de tarballs do Bun (.bun-cache/), não node_modules/:
+# node_modules tem ~750 MB contra ~400 MB de tarballs, e reinstalar a partir de
+# um cache quente é mais barato que baixar e extrair a árvore inteira.
+#
+# Split pull / pull-push: os 4 jobs rodam com a mesma chave, então se todos
+# fizessem `pull-push` a pipeline terminaria com 4 uploads concorrentes do
+# mesmo conteúdo. Só o `lint` (o job mais barato) reescreve o cache.
+# -----------------------------------------------------------------------------
+.bun-cache:
+  cache:
+    key:
+      files:
+        - bun.lock
+    paths:
+      - .bun-cache/
+    policy: pull
+
+.bun-cache-writer:
+  extends: .bun-cache
+  cache:
+    policy: pull-push
+
+# -----------------------------------------------------------------------------
+# Stage: test — lint, tipos e testes unitários, os três em paralelo.
+#
+# `needs: []` tira os jobs da ordenação por stage: eles começam assim que a
+# pipeline nasce, sem esperar nada.
+# -----------------------------------------------------------------------------
+
+# ESLint: regras do Next + fronteiras arquiteturais do ADR-001
+# (import/no-restricted-paths entre core/, shared/, infra/, presentation/, modules/).
+lint:
+  extends: .bun-cache-writer
+  stage: test
+  needs: []
+  script:
+    - bun run lint
+
+# tsc --noEmit sobre o tsconfig inteiro. Redundante com o `next build`, que
+# também roda TypeScript — de propósito: falha em ~30s em vez de minutos, e
+# cobre os 46 arquivos de teste, que não entram no grafo do build.
+typecheck:
+  extends: .bun-cache
+  stage: test
+  needs: []
+  script:
+    - bun run typecheck
+
+# Testes unitários (bun test). Os testes *.integration.test.ts se auto-pulam
+# via `describe.skipIf(!INTEGRATION_DATABASE_URL)`, então esta etapa não
+# precisa de service postgres.
+test:
+  extends: .bun-cache
+  stage: test
+  needs: []
+  script:
+    - bun test --reporter=junit --reporter-outfile=junit.xml
+  artifacts:
+    # `when: always` porque o relatório só tem valor justamente quando falha.
+    when: always
+    expire_in: 1 week
+    reports:
+      junit: junit.xml
+
+# -----------------------------------------------------------------------------
+# Stage: build — produção do bundle Next.
+# -----------------------------------------------------------------------------
+
+# `next build` (output: standalone). Roda depois do stage test de propósito:
+# é o job mais lento e nada nos testes depende do output dele, então deixar
+# lint/typecheck/test falharem primeiro economiza minutos de runner.
+#
+# Sem `artifacts:` nesta etapa: .next/ tem ~142 MB e nada consome esse output
+# ainda. Entra junto com o job de imagem Docker, quando houver consumidor.
+build:
+  extends: .bun-cache
+  stage: build
+  script:
+    - bun run build

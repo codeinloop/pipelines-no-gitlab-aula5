@@ -1,0 +1,69 @@
+{
+  "Layout": {
+    "skipToContent": "Pular para o conteúdo",
+    "openMenu": "Abrir menu",
+    "closeMenu": "Fechar menu"
+  },
+  "Header": {
+    "logoLabel": "Codetools",
+    "toolsLink": "Ferramentas",
+    "apiLink": "API",
+    "themeToggle": {
+      "label": "Alternar tema",
+      "light": "Claro",
+      "dark": "Escuro",
+      "system": "Sistema"
+    },
+    "localeSwitch": {
+      "label": "Trocar idioma",
+      "pt": "Português",
+      "en": "Inglês"
+    },
+    "signIn": "Entrar",
+    "signOut": "Sair"
+  },
+  "Sidebar": {
+    "title": "Ferramentas",
+    "loading": "Carregando ferramentas...",
+    "empty": {
+      "title": "Ferramentas chegando em breve",
+      "description": "Estamos trabalhando para trazer ferramentas que vão acelerar seu dia de dev."
+    },
+    "error": {
+      "title": "Não conseguimos carregar o catálogo",
+      "retry": "Tentar novamente"
+    }
+  },
+  "Footer": {
+    "tagline": "Feito de dev para dev. Orgulhosamente feito sob o sol escaldante de Brasília ☀️",
+    "productHeading": "Produto",
+    "domainTools": "Domain Tools",
+    "monitoring": "Monitoramento",
+    "allTools": "Todas as ferramentas",
+    "apiDocs": "API",
+    "yourIp": "Seu IP"
+  },
+  "Home": {
+    "title": "Codetools",
+    "subtitle": "Ferramentas online gratuitas para devs e times técnicos — começando por domínios: DNS, WHOIS, expiração e monitoramento.",
+    "heroTitle": "Uma caixa de ferramentas para o seu dia a dia dev",
+    "heroSubtitle": "Uma suíte crescente de ferramentas gratuitas para devs. Hoje: consulta DNS, WHOIS, verificação de registrar e expiração, e monitoramento de domínios — dados normalizados, URLs compartilháveis, sem cadastro.",
+    "heroPrimaryCta": "Ver todas as ferramentas",
+    "heroSecondaryCta": "Testar uma consulta DNS",
+    "toolsTitle": "Ferramentas",
+    "toolsSubtitle": "Cada resultado de consulta vive em uma URL compartilhável: salve nos favoritos, atualize e envie para o time.",
+    "stepsTitle": "Como funciona",
+    "step1Title": "Escolha uma ferramenta",
+    "step1Description": "Abra qualquer ferramenta do catálogo — as públicas não pedem conta nem configuração.",
+    "step2Title": "Rode na hora",
+    "step2Description": "As consultas rodam no backend do Codetools e retornam dados RDAP/WHOIS/DNS normalizados, sem os caprichos de cada registry.",
+    "step3Title": "Compartilhe ou salve",
+    "step3Description": "Resultados vivem em URLs GET compartilháveis. Faça login para monitorar domínios e receber alertas por email antes de qualquer expiração."
+  },
+  "NotFound": {
+    "title": "Página não encontrada",
+    "description": "A página que você procura não existe ou foi movida.",
+    "backHome": "Voltar para a home",
+    "browseTools": "Ver ferramentas"
+  }
+}

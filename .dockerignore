@@ -1,0 +1,57 @@
+# Source control / IDE
+.git
+.gitignore
+.gitattributes
+.gitlab-ci.yml
+.vscode
+.idea
+.editorconfig
+
+# Local Claude Code workspace + orbyonflow planning
+.claude
+.planning
+
+# Build artifacts (built fresh inside container)
+.next
+out
+build
+*.tsbuildinfo
+
+# Dependencies (re-installed inside container by `deps` stage)
+node_modules
+.bun-cache
+.pnp
+.pnp.*
+.yarn
+
+# Local env (compose injeta via env_file)
+.env
+.env.local
+.env.development
+.env.production
+!.env.example
+
+# OS / misc
+.DS_Store
+*.log
+npm-debug.log*
+yarn-debug.log*
+.pnpm-debug.log*
+
+# Docker / infra meta
+Dockerfile
+.dockerignore
+docker-compose*.yml
+stack.env
+stack.env.example
+docker/postgres/
+
+# Docs (não vão pra runtime)
+*.md
+!README.md
+
+# Vercel
+.vercel
+
+# TypeScript
+next-env.d.ts

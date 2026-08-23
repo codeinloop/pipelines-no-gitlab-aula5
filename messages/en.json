@@ -1,0 +1,69 @@
+{
+  "Layout": {
+    "skipToContent": "Skip to content",
+    "openMenu": "Open menu",
+    "closeMenu": "Close menu"
+  },
+  "Header": {
+    "logoLabel": "Codetools",
+    "toolsLink": "Tools",
+    "apiLink": "API",
+    "themeToggle": {
+      "label": "Toggle theme",
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    },
+    "localeSwitch": {
+      "label": "Switch language",
+      "pt": "Portuguese",
+      "en": "English"
+    },
+    "signIn": "Sign in",
+    "signOut": "Sign out"
+  },
+  "Sidebar": {
+    "title": "Tools",
+    "loading": "Loading tools...",
+    "empty": {
+      "title": "Tools coming soon",
+      "description": "We're building tools that will speed up your dev workflow."
+    },
+    "error": {
+      "title": "Couldn't load the catalog",
+      "retry": "Try again"
+    }
+  },
+  "Footer": {
+    "tagline": "Built by devs, for devs. Proudly made under Brasília's scorching sun ☀️",
+    "productHeading": "Product",
+    "domainTools": "Domain Tools",
+    "monitoring": "Monitoring",
+    "allTools": "All tools",
+    "apiDocs": "API",
+    "yourIp": "Your IP"
+  },
+  "Home": {
+    "title": "Codetools",
+    "subtitle": "Free online tools for developers and technical teams — starting with domain tools: DNS, WHOIS, expiration, and monitoring.",
+    "heroTitle": "One toolbox for your everyday dev tasks",
+    "heroSubtitle": "A growing suite of free developer tools. Today: DNS lookup, WHOIS, registrar and expiration checks, and domain monitoring — normalized data, shareable URLs, no signup.",
+    "heroPrimaryCta": "Browse all tools",
+    "heroSecondaryCta": "Try a DNS lookup",
+    "toolsTitle": "Tools",
+    "toolsSubtitle": "Every lookup result lives at a shareable URL you can bookmark, refresh, and send to your team.",
+    "stepsTitle": "How it works",
+    "step1Title": "Pick a tool",
+    "step1Description": "Open any tool from the catalog — public tools need no account and no setup.",
+    "step2Title": "Run it instantly",
+    "step2Description": "Lookups run on the Codetools backend and return normalized RDAP/WHOIS/DNS data, without registry quirks.",
+    "step3Title": "Share or save",
+    "step3Description": "Results live at shareable GET URLs. Sign in to monitor domains and get email alerts before anything expires."
+  },
+  "NotFound": {
+    "title": "Page not found",
+    "description": "The page you're looking for doesn't exist or was moved.",
+    "backHome": "Back home",
+    "browseTools": "Browse tools"
+  }
+}
