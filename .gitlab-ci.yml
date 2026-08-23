@@ -3,6 +3,23 @@
 #
 # Etapa 1: qualidade e build (roda em toda branch e todo MR).
 # Etapa 2: empacotamento da imagem entregável — SÓ na main.
+# Etapa 3: release por tag semver — promove o artefato da main, sem rebuildar.
+#
+# Deploy ainda NÃO existe: não há infra de staging nem de produção provisionada.
+# Quando houver, o desenho acordado é:
+#
+#   main   → build-image → deploy-staging     (automático, por digest)
+#   vX.Y.Z → release-image → deploy-production (automático, por digest)
+#
+# Os dois jobs de deploy consomem $IMAGE_PINNED (imagem@sha256:...) do dotenv,
+# NUNCA uma tag: tag é ponteiro mutável, digest é endereçado por conteúdo.
+#
+# Como o deploy de produção será automático na tag (sem gate manual), a
+# checagem "isto passou por staging" precisa ser automatizada junto: o
+# deploy-staging carimba o digest aprovado (ex.: tag :validated-<sha>) e o
+# release-image se recusa a promover um SHA que não tenha esse carimbo.
+# Sem isso, tagear um commit cujo staging falhou manda artefato não validado
+# direto pra produção.
 #
 # Stack: Next.js 16 (Turbopack) + Bun. Os jobs de qualidade não precisam de
 # segredo nenhum; o job de imagem usa só credenciais que o GitLab injeta
@@ -13,19 +30,24 @@
 #   - E2E Playwright (precisa de imagem com browsers)
 #   - coverage + SonarQube (sonar-project.properties já está pronto)
 #   - imagem do cronjob (o Dockerfile já tem o stage `cronjob`)
-#   - deploy, ambientes e release
+#   - deploy-staging e deploy-production (aguardando infra)
 # =============================================================================
 
 stages:
   - test
   - build
   - package
+  - release
 
 # Sem isto, cada push numa branch com MR aberto cria DUAS pipelines
 # (uma de branch e uma de MR). Este é o padrão oficial de desduplicação.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # Sem esta regra, `git push --tags` não cria pipeline NENHUMA: numa
+    # pipeline de tag o $CI_COMMIT_BRANCH não existe, então nenhuma das
+    # regras abaixo casa.
+    - if: $CI_COMMIT_TAG
     - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
       when: never
     - if: $CI_COMMIT_BRANCH
@@ -61,6 +83,15 @@ default:
 # fizessem `pull-push` a pipeline terminaria com 4 uploads concorrentes do
 # mesmo conteúdo. Só o `lint` (o job mais barato) reescreve o cache.
 # -----------------------------------------------------------------------------
+# Pipeline de tag não revalida nem recompila nada: o commit da tag já passou
+# por lint/typecheck/test/build na main. Rodar `bun run build` aqui seria
+# justamente o "recompilar" que o release precisa evitar.
+.exceto-em-tag:
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+
 .bun-cache:
   cache:
     key:
@@ -85,7 +116,7 @@ default:
 # ESLint: regras do Next + fronteiras arquiteturais do ADR-001
 # (import/no-restricted-paths entre core/, shared/, infra/, presentation/, modules/).
 lint:
-  extends: .bun-cache-writer
+  extends: [.bun-cache-writer, .exceto-em-tag]
   stage: test
   needs: []
   script:
@@ -95,7 +126,7 @@ lint:
 # também roda TypeScript — de propósito: falha em ~30s em vez de minutos, e
 # cobre os 46 arquivos de teste, que não entram no grafo do build.
 typecheck:
-  extends: .bun-cache
+  extends: [.bun-cache, .exceto-em-tag]
   stage: test
   needs: []
   script:
@@ -105,7 +136,7 @@ typecheck:
 # via `describe.skipIf(!INTEGRATION_DATABASE_URL)`, então esta etapa não
 # precisa de service postgres.
 test:
-  extends: .bun-cache
+  extends: [.bun-cache, .exceto-em-tag]
   stage: test
   needs: []
   script:
@@ -128,7 +159,7 @@ test:
 # Sem `artifacts:` nesta etapa: .next/ tem ~142 MB e nada consome esse output
 # ainda. Entra junto com o job de imagem Docker, quando houver consumidor.
 build:
-  extends: .bun-cache
+  extends: [.bun-cache, .exceto-em-tag]
   stage: build
   script:
     - bun run build
@@ -168,7 +199,17 @@ build:
     # job (o password é o CI_JOB_TOKEN, de vida curta e escopado ao projeto).
     # Não há segredo a configurar em CI/CD Variables.
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
-    - docker buildx create --name ci --driver docker-container --use
+    # O buildx SE RECUSA a criar um builder quando o TLS chega por variável de
+    # ambiente (DOCKER_HOST + DOCKER_CERT_PATH), que é exatamente como o dind
+    # do GitLab entrega o endpoint. Erro:
+    #   "could not create a builder instance with TLS data loaded from
+    #    environment. Please use `docker context create` ..."
+    # O caminho suportado é empacotar esse endpoint num docker context e criar
+    # o builder a partir dele, em vez de deixar o buildx ler o ambiente.
+    - |
+      docker context create ci-endpoint \
+        --docker "host=${DOCKER_HOST},ca=${DOCKER_CERT_PATH}/ca.pem,cert=${DOCKER_CERT_PATH}/cert.pem,key=${DOCKER_CERT_PATH}/key.pem"
+    - docker buildx create --name ci --driver docker-container --use ci-endpoint
     - docker buildx inspect --bootstrap
 
 # Constrói e publica a imagem do app no GitLab Container Registry.
@@ -214,3 +255,89 @@ build-image:
   artifacts:
     reports:
       dotenv: build.env
+
+# -----------------------------------------------------------------------------
+# Stage: release — promoção do artefato para a versão da tag.
+#
+# A regra que sustenta tudo daqui pra frente:
+#   PROMOVER, NUNCA RECONSTRUIR.
+#
+# Reconstruir a partir do mesmo commit NÃO produz a mesma imagem. Este
+# Dockerfile usa `oven/bun:1-alpine` e `node:22-alpine` (tags flutuantes) e um
+# `apk add` sem versão fixa — dois builds do mesmo commit em semanas diferentes
+# divergem. Logo, "buildar de novo na tag" entregaria em produção um artefato
+# que ninguém validou.
+#
+# A identidade real do artefato é o DIGEST (sha256 do manifest, que fixa o
+# digest de cada camada), não a tag. Tag de registry é ponteiro mutável;
+# digest é endereçado por conteúdo, e o runtime recusa o pull se o conteúdo
+# não bater.
+# -----------------------------------------------------------------------------
+
+# Reetiqueta a imagem já construída na main como a versão da tag.
+release-image:
+  extends: .docker-buildx
+  stage: release
+  # Pipeline de tag não tem os jobs de qualidade (ver .exceto-em-tag), então
+  # não há nada em que este job possa esperar.
+  needs: []
+  # Só tags semver. `v1.0.0` entra; `nightly` ou `v1.0` não.
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+  interruptible: false
+  script:
+    - |
+      set -eu
+
+      # -- Passo 1: achar o artefato que a main construiu para este commit ----
+      #
+      # A tag git aponta pra um commit, e numa pipeline de tag o $CI_COMMIT_SHA
+      # é o SHA desse commit. Se ele passou pela main, a imagem :$CI_COMMIT_SHA
+      # existe no registry. É por isso que "identificar a imagem pelo commit
+      # SHA" (etapa 2) não era higiene: é a CHAVE DE JUNÇÃO entre a pipeline da
+      # main e a pipeline da tag. Artifact dotenv não serve aqui, porque
+      # dotenv só atravessa jobs da MESMA pipeline.
+      #
+      # Se a tag foi criada num commit que nunca passou pela main, o inspect
+      # falha e o release morre aqui. É o comportamento correto: só se libera
+      # o que foi construído.
+      SOURCE_REF="$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+      SOURCE_DIGEST=$(docker buildx imagetools inspect "$SOURCE_REF" --format '{{.Manifest.Digest}}')
+      echo "artefato de origem : $SOURCE_REF"
+      echo "digest             : $SOURCE_DIGEST"
+    - |
+      set -eu
+
+      # -- Passo 2: promover por cópia de manifest -----------------------------
+      #
+      # `imagetools create` é uma operação de registry: nenhuma camada é
+      # baixada, nenhuma é enviada, nenhum build acontece. A tag nova passa a
+      # referenciar o MESMO manifest, então o digest é idêntico por construção.
+      docker buildx imagetools create \
+        --tag "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" \
+        "$CI_REGISTRY_IMAGE@$SOURCE_DIGEST"
+    - |
+      set -eu
+
+      # -- Passo 3: provar que a promoção não desviou --------------------------
+      #
+      # Barato, e transforma "confio no imagetools" em "verifiquei".
+      RELEASED_DIGEST=$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" --format '{{.Manifest.Digest}}')
+      if [ "$SOURCE_DIGEST" != "$RELEASED_DIGEST" ]; then
+        echo "ABORTA: $CI_COMMIT_TAG resolveu para $RELEASED_DIGEST," >&2
+        echo "        mas o artefato validado é $SOURCE_DIGEST." >&2
+        exit 1
+      fi
+      echo "OK: $CI_COMMIT_TAG e $CI_COMMIT_SHA apontam para o mesmo digest."
+
+      # O deploy consome o digest, NÃO a tag: tag é ponteiro mutável.
+      {
+        echo "RELEASE_VERSION=$CI_COMMIT_TAG"
+        echo "IMAGE_DIGEST=$RELEASED_DIGEST"
+        echo "IMAGE_PINNED=$CI_REGISTRY_IMAGE@$RELEASED_DIGEST"
+      } > release.env
+      cat release.env
+  artifacts:
+    reports:
+      dotenv: release.env
+
