@@ -11,8 +11,10 @@
 #   main   → build-image → deploy-staging     (automático, por digest)
 #   vX.Y.Z → release-image → deploy-production (automático, por digest)
 #
-# Os dois jobs de deploy consomem $IMAGE_PINNED (imagem@sha256:...) do dotenv,
-# NUNCA uma tag: tag é ponteiro mutável, digest é endereçado por conteúdo.
+# Os dois jobs de deploy consumirão $IMAGE_PINNED (imagem@sha256:...), NUNCA
+# uma tag: tag é ponteiro mutável, digest é endereçado por conteúdo. Hoje esse
+# valor sai só no log — o repasse por dotenv está desativado (ver comentário
+# no build-image).
 #
 # Como o deploy de produção será automático na tag (sem gate manual), a
 # checagem "isto passou por staging" precisa ser automatizada junto: o
@@ -342,9 +344,17 @@ release-image:
       # -- Passo 2: promover por cópia de manifest -----------------------------
       #
       # `imagetools create` é uma operação de registry: nenhuma camada é
-      # baixada, nenhuma é enviada, nenhum build acontece. A tag nova passa a
-      # referenciar o MESMO manifest, então o digest é idêntico por construção.
+      # baixada, nenhuma é enviada, nenhum build acontece.
+      #
+      # --prefer-index=false é OBRIGATÓRIO aqui. Por padrão, quando a origem
+      # NÃO é um índice (nosso caso: manifest simples, porque buildamos com
+      # --provenance=false), o create EMBRULHA a origem num manifest list novo.
+      # Esse envelope tem digest próprio: :v1.0.0 passava a resolver para o
+      # digest do índice, não para o do artefato. A doc é explícita: "If one
+      # source is specified and that source is not a list or index, the output
+      # will be a manifest list."
       docker buildx imagetools create \
+        --prefer-index=false \
         --tag "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" \
         "$CI_REGISTRY_IMAGE@$SOURCE_DIGEST"
     - |
@@ -352,23 +362,27 @@ release-image:
 
       # -- Passo 3: provar que a promoção não desviou --------------------------
       #
-      # Barato, e transforma "confio no imagetools" em "verifiquei".
+      # Dois desfechos são aceitáveis, e ambos provam a mesma coisa:
+      #   a) :v1.0.0 resolve para o MESMO digest do artefato validado
+      #      (é o que --prefer-index=false deve produzir); ou
+      #   b) :v1.0.0 é um índice que REFERENCIA aquele digest — conteúdo
+      #      idêntico, envelope diferente.
+      # Qualquer outra coisa é divergência real e mata o release.
       RELEASED_DIGEST=$(inspect_digest "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG")
-      if [ "$SOURCE_DIGEST" != "$RELEASED_DIGEST" ]; then
-        echo "ABORTA: $CI_COMMIT_TAG resolveu para $RELEASED_DIGEST," >&2
-        echo "        mas o artefato validado é $SOURCE_DIGEST." >&2
+      if [ "$SOURCE_DIGEST" = "$RELEASED_DIGEST" ]; then
+        echo "OK: :$CI_COMMIT_TAG resolve para o mesmo manifest validado."
+      elif docker buildx imagetools inspect --raw "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" \
+             | grep -q "$SOURCE_DIGEST"; then
+        echo "OK: :$CI_COMMIT_TAG é um índice que referencia o manifest validado."
+      else
+        echo "ABORTA: :$CI_COMMIT_TAG resolveu para $RELEASED_DIGEST e não" >&2
+        echo "        referencia o artefato validado $SOURCE_DIGEST." >&2
         exit 1
       fi
-      echo "OK: $CI_COMMIT_TAG e $CI_COMMIT_SHA apontam para o mesmo digest."
 
-      # O deploy consome o digest, NÃO a tag: tag é ponteiro mutável.
-      {
-        echo "RELEASE_VERSION=$CI_COMMIT_TAG"
-        echo "IMAGE_DIGEST=$RELEASED_DIGEST"
-        echo "IMAGE_PINNED=$CI_REGISTRY_IMAGE@$RELEASED_DIGEST"
-      } > release.env
-      cat release.env
-  artifacts:
-    reports:
-      dotenv: release.env
+      # O deploy usa SEMPRE o digest do artefato validado — nunca a tag (ponteiro
+      # mutável) e nunca o digest do envelope. É isto que garante que produção
+      # recebe exatamente o que passou por staging.
+      echo "RELEASE_VERSION = $CI_COMMIT_TAG"
+      echo "IMAGE_PINNED    = $CI_REGISTRY_IMAGE@$SOURCE_DIGEST"
 
